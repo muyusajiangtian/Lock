@@ -1,7 +1,6 @@
 import threading
 import time
 from typing import Dict, Set, Optional, List
-from exceptions import DeadlockError
 
 
 class DeadlockDetector:
@@ -39,29 +38,60 @@ class DeadlockDetector:
 
     def remove_wait_edge(self, waiter: int, holder: int):
         with self._lock:
-            if waiter in self._wait_for_graph:
-                self._wait_for_graph[waiter].discard(holder)
-                if not self._wait_for_graph[waiter]:
-                    del self._wait_for_graph[waiter]
+            self._remove_wait_edge_internal(waiter, holder)
+
+    def _remove_wait_edge_internal(self, waiter: int, holder: int):
+        if waiter in self._wait_for_graph:
+            self._wait_for_graph[waiter].discard(holder)
+            if not self._wait_for_graph[waiter]:
+                del self._wait_for_graph[waiter]
 
     def remove_transaction(self, tx_id: int):
         with self._lock:
-            if tx_id in self._wait_for_graph:
-                del self._wait_for_graph[tx_id]
-            for waiters in self._wait_for_graph.values():
-                waiters.discard(tx_id)
+            self._remove_transaction_internal(tx_id)
+
+    def _remove_transaction_internal(self, tx_id: int):
+        if tx_id in self._wait_for_graph:
+            del self._wait_for_graph[tx_id]
+        keys_to_remove = []
+        for waiter, holders in list(self._wait_for_graph.items()):
+            holders.discard(tx_id)
+            if not holders:
+                keys_to_remove.append(waiter)
+        for key in keys_to_remove:
+            del self._wait_for_graph[key]
 
     def _scanner_loop(self):
         while True:
             time.sleep(self._scan_interval)
+            
+            victim_to_notify = None
+            callback_to_call = None
+            
             with self._lock:
                 if not self._running:
                     break
-                cycles = self._detect_cycles()
+                
+                cycles = self._detect_cycles_internal()
                 if cycles:
-                    self._resolve_deadlock(cycles)
+                    involved_txs = set()
+                    for cycle in cycles:
+                        involved_txs.update(cycle)
+                    
+                    victim = min(involved_txs)
+                    self._remove_transaction_internal(victim)
+                    
+                    if self._deadlock_callback:
+                        victim_to_notify = victim
+                        callback_to_call = self._deadlock_callback
+            
+            if callback_to_call and victim_to_notify is not None:
+                try:
+                    callback_to_call(victim_to_notify)
+                except Exception:
+                    pass
 
-    def _detect_cycles(self) -> List[List[int]]:
+    def _detect_cycles_internal(self) -> List[List[int]]:
         visited: Set[int] = set()
         recursion_stack: Set[int] = set()
         cycles: List[List[int]] = []
@@ -95,20 +125,6 @@ class DeadlockDetector:
                 dfs(node)
 
         return cycles
-
-    def _resolve_deadlock(self, cycles: List[List[int]]):
-        involved_txs = set()
-        for cycle in cycles:
-            involved_txs.update(cycle)
-
-        victim = min(involved_txs)
-        self.remove_transaction(victim)
-
-        if self._deadlock_callback:
-            try:
-                self._deadlock_callback(victim)
-            except Exception:
-                pass
 
     def get_wait_for_graph(self) -> Dict[int, Set[int]]:
         with self._lock:

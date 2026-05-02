@@ -49,8 +49,6 @@ class LockManager:
                     if resource in self._wait_queues:
                         if tx_id in self._wait_queues[resource]:
                             self._wait_queues[resource].remove(tx_id)
-                            if current_holder is not None:
-                                self._deadlock_detector.remove_wait_edge(tx_id, current_holder)
                         if not self._wait_queues[resource]:
                             del self._wait_queues[resource]
 
