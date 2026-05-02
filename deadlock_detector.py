@@ -48,8 +48,13 @@ class DeadlockDetector:
         with self._lock:
             if tx_id in self._wait_for_graph:
                 del self._wait_for_graph[tx_id]
-            for waiters in self._wait_for_graph.values():
-                waiters.discard(tx_id)
+            keys_to_remove = []
+            for waiter, holders in self._wait_for_graph.items():
+                holders.discard(tx_id)
+                if not holders:
+                    keys_to_remove.append(waiter)
+            for key in keys_to_remove:
+                del self._wait_for_graph[key]
 
     def _scanner_loop(self):
         while True:
